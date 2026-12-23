@@ -27,6 +27,34 @@ use crate::client::{ApiError, Client, IdleTimeout, Json};
 use crate::config::Settings;
 use crate::output::{self, Cell, Color, errln, outln};
 
+/// Open `url` in the default browser. Best effort, never waiting or failing:
+/// the URL is printed too. Only an `http(s)` URL, in the form the URL parser
+/// writes it (spaces, quotes and the like escaped), is handed over — it
+/// comes from the server (a service's URL, the login page), and an opener
+/// would run a `file:` URL or another scheme's handler, or read a leading
+/// `-` as an option. On Windows it goes to `rundll32 url.dll`, not to `cmd
+/// /C start`, which would run what follows a `&` in it.
+fn open_in_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let Some(url) = browser_url(url) else { return };
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        Command::new("xdg-open")
+    };
+    let _ = cmd.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// `url` as [`open_in_browser`] hands it over, if it may.
+fn browser_url(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    (matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()).then(|| parsed.to_string())
+}
+
 /// Everything a command needs.
 pub struct Ctx {
     pub client: Client,
@@ -567,6 +595,17 @@ pub(crate) fn with_force_hint(err: anyhow::Error, force: bool) -> anyhow::Error 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_urls_reach_the_browser() {
+        assert_eq!(browser_url("https://web.example.com/a b").as_deref(), Some("https://web.example.com/a%20b"));
+        assert_eq!(browser_url(" http://web.localhost:8080 ").as_deref(), Some("http://web.localhost:8080/"));
+        let escaped = browser_url("http://x.test/?a=1&b=\"&calc").unwrap();
+        assert!(!escaped.contains('"'), "{escaped}");
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "-a Calculator", "ms-settings:", "", "http://"] {
+            assert_eq!(browser_url(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn capitalize_first_letter() {
