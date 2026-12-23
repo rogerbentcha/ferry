@@ -183,7 +183,7 @@ impl Proxy {
         }
 
         // 4. Route.
-        let Routed { resolution, fallback, requests } = self.routes.route(&host);
+        let Routed { resolution, fallback, requests } = self.routes.route(&host, conn.remote.ip());
         log.requests = requests;
         let upstream = match resolution {
             Resolution::Upstream(upstream) => upstream,

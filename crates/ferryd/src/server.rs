@@ -22,6 +22,12 @@ use crate::oom::set_oom_score_adj;
 use crate::ownership::{claim_docker_prefix, lock_data_dir};
 
 /// Address the proxy uses to reach the API (unspecified IP → loopback).
+/// `localhost` or a name under it (DNS never resolves them elsewhere).
+fn is_localhost_name(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+
 fn loopback_of(addr: SocketAddr) -> SocketAddr {
     let ip = if addr.ip().is_unspecified() { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { addr.ip() };
     SocketAddr::new(ip, addr.port())
@@ -120,7 +126,15 @@ async fn serve(args: ServerArgs, detached: bool) -> anyhow::Result<()> {
     let builder = ferry_build::Builder::new(config.builds_dir(), config.repos_dir(), config.docker_bin.clone());
     let routes = ferry_proxy::RouteTable::new();
     if let Some(host) = &config.dashboard_host {
-        routes.set_service_routes("__dashboard", std::slice::from_ref(host), vec![loopback_of(config.api_addr)]);
+        let (hosts, api) = (std::slice::from_ref(host), vec![loopback_of(config.api_addr)]);
+        // A browser sends a `*.localhost` name to its own machine: from
+        // anywhere else it is someone who wrote the `Host` header, so the
+        // proxy (`0.0.0.0` by default) keeps the API from them.
+        if is_localhost_name(host) {
+            routes.set_local_service_routes("__dashboard", hosts, api);
+        } else {
+            routes.set_service_routes("__dashboard", hosts, api);
+        }
     }
 
     let shutdown = CancellationToken::new();
@@ -230,5 +244,20 @@ async fn serve(args: ServerArgs, detached: bool) -> anyhow::Result<()> {
         Ok(Ok(Err(e))) => Err(e).context("proxy failed"),
         Ok(Err(e)) => Err(anyhow::anyhow!("proxy task failed: {e}")),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_localhost_name;
+
+    #[test]
+    fn localhost_names() {
+        for host in ["localhost", "ferry.localhost", "Ferry.LOCALHOST.", "a.b.localhost"] {
+            assert!(is_localhost_name(host), "{host}");
+        }
+        for host in ["ferry.local", "ferry.test", "ferry.example.com", "notlocalhost", "10.0.0.1"] {
+            assert!(!is_localhost_name(host), "{host}");
+        }
     }
 }

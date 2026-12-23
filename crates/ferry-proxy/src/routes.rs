@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -69,6 +69,14 @@ fn normalize(host: &str) -> Cow<'_, str> {
     }
 }
 
+/// A client on this machine, IPv4 seen through an IPv6 socket included.
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(v6.is_loopback(), |v4| v4.is_loopback()),
+    }
+}
+
 /// Routing state of one service. Every host of the service points at the same
 /// `Arc`, so round-robin is per service rather than per hostname.
 #[derive(Debug)]
@@ -76,6 +84,9 @@ struct ServiceRoute {
     service_id: String,
     upstreams: Vec<SocketAddr>,
     suspended: bool,
+    /// Only for clients on this machine: others are told no service has
+    /// the host.
+    local_only: bool,
     /// Round-robin cursor (wrapping).
     next: AtomicUsize,
     /// The service's request counters (they outlive the route).
@@ -213,6 +224,19 @@ impl RouteTable {
     /// `upstreams` for `service_id`, removing any other host previously
     /// routed to that service. An empty `upstreams` yields `NoUpstreams`.
     pub fn set_service_routes(&self, service_id: &str, hosts: &[String], upstreams: Vec<SocketAddr>) {
+        self.set_routes(service_id, hosts, upstreams, false);
+    }
+
+    /// [`set_service_routes`](Self::set_service_routes) for clients on this
+    /// machine only (a loopback address, an SSH tunnel's end): to every
+    /// other client the hosts are unknown. For what a `*.localhost` name
+    /// serves — browsers send it to their own machine — when a client on
+    /// the network could still send it in `Host`.
+    pub fn set_local_service_routes(&self, service_id: &str, hosts: &[String], upstreams: Vec<SocketAddr>) {
+        self.set_routes(service_id, hosts, upstreams, true);
+    }
+
+    fn set_routes(&self, service_id: &str, hosts: &[String], upstreams: Vec<SocketAddr>, local_only: bool) {
         let hosts = normalize_all(hosts);
         let requests = self.stats.counters(service_id);
         let changed = {
@@ -224,6 +248,7 @@ impl RouteTable {
                     service_id: service_id.to_string(),
                     upstreams,
                     suspended: false,
+                    local_only,
                     next: AtomicUsize::new(cursor),
                     requests,
                 },
@@ -242,6 +267,7 @@ impl RouteTable {
                 service_id: service_id.to_string(),
                 upstreams: Vec::new(),
                 suspended: true,
+                local_only: false,
                 next: AtomicUsize::new(0),
                 requests,
             },
@@ -270,18 +296,19 @@ impl RouteTable {
         self.hosts_changed.clone()
     }
 
-    /// Look up a `Host` header value (may include `:port`; case-insensitive).
+    /// Look up a `Host` header value (may include `:port`; case-insensitive),
+    /// as a client on this machine sees it.
     pub fn resolve(&self, host: &str) -> Resolution {
-        self.route(host).resolution
+        self.route(host, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)).resolution
     }
 
     /// Like [`resolve`](Self::resolve), plus another upstream of the same
     /// service (if it has one) to retry on when connecting to the first
     /// fails, and the service's request counters.
-    pub(crate) fn route(&self, host: &str) -> Routed {
+    pub(crate) fn route(&self, host: &str, client: IpAddr) -> Routed {
         let key = normalize(host);
         let table = self.read();
-        let Some(route) = table.by_host.get(key.as_ref()) else {
+        let Some(route) = table.by_host.get(key.as_ref()).filter(|r| !r.local_only || is_loopback(client)) else {
             return Routed { resolution: Resolution::NotFound, fallback: None, requests: None };
         };
         let requests = Some(route.requests.clone());
@@ -419,8 +446,28 @@ mod tests {
         assert!(!signalled().await);
     }
 
+    const LOCAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn local_routes_are_unknown_to_other_clients() {
+        let t = RouteTable::new();
+        t.set_local_service_routes("__dashboard", &hosts(&["ferry.localhost"]), vec![addr(1)]);
+        t.set_service_routes("web", &hosts(&["web.localhost"]), vec![addr(2)]);
+        let resolve = |host: &str, client: &str| t.route(host, client.parse().unwrap()).resolution;
+        for client in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(resolve("ferry.localhost:8080", client), Resolution::Upstream(addr(1)), "{client}");
+        }
+        for client in ["192.168.1.20", "10.0.0.1", "::ffff:192.168.1.20", "2001:db8::1"] {
+            assert_eq!(resolve("ferry.localhost", client), Resolution::NotFound, "{client}");
+            assert_eq!(resolve("web.localhost", client), Resolution::Upstream(addr(2)), "{client}: apps stay public");
+        }
+        // Routed again as a public route, it is.
+        t.set_service_routes("__dashboard", &hosts(&["ferry.localhost"]), vec![addr(1)]);
+        assert_eq!(resolve("ferry.localhost", "192.168.1.20"), Resolution::Upstream(addr(1)));
+    }
+
     fn resolve_with_fallback(t: &RouteTable, host: &str) -> (Resolution, Option<SocketAddr>) {
-        let routed = t.route(host);
+        let routed = t.route(host, LOCAL);
         (routed.resolution, routed.fallback)
     }
 
@@ -439,7 +486,7 @@ mod tests {
     #[test]
     fn a_route_counts_into_its_services_counters() {
         let t = RouteTable::new();
-        let counters_of = |host: &str| t.route(host).requests;
+        let counters_of = |host: &str| t.route(host, LOCAL).requests;
         t.set_service_routes("srv-1", &hosts(&["a.test", "b.test"]), vec![addr(1)]);
         let srv1 = t.request_stats().counters("srv-1");
         assert!(Arc::ptr_eq(&counters_of("a.test").unwrap(), &srv1));
