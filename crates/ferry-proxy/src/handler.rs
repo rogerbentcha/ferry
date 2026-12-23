@@ -217,6 +217,19 @@ impl Proxy {
         // Must be taken before the request is torn apart (it lives in the extensions).
         let client_upgrade = upgrade.is_some().then(|| hyper::upgrade::on(&mut req));
         let http2 = req.version() == Version::HTTP_2;
+        // The connection's own slot covers one upstream connection: that of
+        // an HTTP/1 request. HTTP/2 multiplexes, so each of its requests
+        // takes a slot of its own, until its response is sent.
+        let stream_slot = match http2 {
+            true => match conn.slot.stream_slot(conn.remote.ip()) {
+                Some(slot) => Some(slot),
+                None => {
+                    let message = "Service unavailable: too many requests at once, try again";
+                    return pages::error_page(ErrorKind::Overloaded, message, head);
+                }
+            },
+            false => None,
+        };
 
         let (parts, incoming) = req.into_parts();
         let path_and_query = match parts.uri.path_and_query() {
@@ -318,7 +331,11 @@ impl Proxy {
 
         let (mut parts, incoming) = resp.into_parts();
         headers::client_response_headers(&mut parts.headers, false);
-        Response::from_parts(parts, body::stream(incoming))
+        let body = match stream_slot {
+            Some(slot) => body::with_guard(body::stream(incoming), slot),
+            None => body::stream(incoming),
+        };
+        Response::from_parts(parts, body)
     }
 
     /// Send one request upstream as HTTP/1.1.

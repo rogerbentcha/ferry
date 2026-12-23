@@ -26,6 +26,9 @@ pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// HTTP/2 keep-alive pings detect dead client connections.
 const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Requests in flight at once on one HTTP/2 connection (each also takes a
+/// slot of the connection limits: `ConnSlot::stream_slot`).
+const H2_MAX_CONCURRENT_STREAMS: u32 = 100;
 /// Once a connection is being closed (idle, or shutdown), it is dropped if
 /// it has still not closed after this long without a request in flight — an
 /// HTTP/2 client that never acknowledges the GOAWAY, a half-sent HTTP/1 head.
@@ -126,7 +129,8 @@ fn connection_builder(limits: &ConnectionLimits) -> ConnBuilder {
         .http2()
         .timer(TokioTimer::new())
         .keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)
-        .keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT);
+        .keep_alive_timeout(H2_KEEP_ALIVE_TIMEOUT)
+        .max_concurrent_streams(H2_MAX_CONCURRENT_STREAMS);
     builder
 }
 
