@@ -82,12 +82,25 @@ export function hasCallback(callback: GitCallback): boolean {
 }
 
 /**
+ * Whether `url` is an `http(s)` page: the provider's pages are, and anything
+ * else (`javascript:`, `data:`) would run in the dashboard's origin.
+ */
+export function isWebUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'https:' || protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+/**
  * Send the browser to the provider page of a step: navigate, or post the
  * form (GitHub takes the app's manifest as a form field). `false` when the
  * step names no page.
  */
 export function followAuthorization(step: GitAuthorization, target: Window = window): boolean {
-  if (step.status !== 'redirect' || !step.url) return false
+  if (step.status !== 'redirect' || !step.url || !isWebUrl(step.url)) return false
   if (step.method !== 'post') {
     target.location.assign(step.url)
     return true
