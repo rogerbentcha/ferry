@@ -1,13 +1,14 @@
 //! Job runs (cron runs and one-off jobs).
 
-use axum::Json;
 use axum::extract::State;
 use axum::response::Response;
+use axum::{Extension, Json};
 use ferry_core::dto::{ApiErrorBody, RunJobRequest};
 use ferry_core::{Error, JobRun, JobTrigger, ServiceType};
 use http::StatusCode;
 
 use crate::AppState;
+use crate::auth::{self, Identity};
 use crate::error::ApiResult;
 use crate::extract::{ApiJson, ApiPath, ApiQuery, FollowQuery, LimitQuery, ScopeQuery};
 use crate::lookup;
@@ -133,10 +134,11 @@ pub async fn cancel(State(st): State<AppState>, ApiPath(id): ApiPath<String>) ->
 )]
 pub async fn logs(
     State(st): State<AppState>,
+    Extension(identity): Extension<Identity>,
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<FollowQuery>,
 ) -> ApiResult<Response> {
     let job = st.store.require_job_run(&id).await?;
     let stream = st.engine.job_logs(&job.id, q.follow).await?;
-    Ok(sse::log_response(stream, true, &st.shutdown))
+    Ok(sse::log_response(stream, true, auth::stream_end(&st, &identity)))
 }

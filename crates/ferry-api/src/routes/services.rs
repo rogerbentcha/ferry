@@ -1,8 +1,8 @@
 //! `/api/v1/services` — CRUD and lifecycle actions.
 
-use axum::Json;
 use axum::extract::State;
 use axum::response::Response;
+use axum::{Extension, Json};
 use ferry_core::dto::{
     ApiErrorBody, CreateService, RollbackRequest, RuntimeStatus, ScaleRequest, ServiceView, UpdateService,
 };
@@ -14,6 +14,7 @@ use http::StatusCode;
 use serde::Deserialize;
 
 use crate::AppState;
+use crate::auth::{self, Identity};
 use crate::checks::{self, RefKind};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, DeleteQuery, EnvironmentQuery, ScopeQuery, de_flag};
@@ -572,6 +573,7 @@ pub struct LogsQuery {
 )]
 pub async fn logs(
     State(st): State<AppState>,
+    Extension(identity): Extension<Identity>,
     ApiPath(id): ApiPath<String>,
     ApiQuery(scope): ApiQuery<ScopeQuery>,
     ApiQuery(q): ApiQuery<LogsQuery>,
@@ -592,10 +594,11 @@ pub async fn logs(
         if let Some(job) = st.store.list_job_runs(&svc.id, 1).await?.into_iter().next() {
             lines.push(LogLine::system(format!("==> Latest run: {} ({})", job.id, job.status)));
         }
-        return Ok(sse::log_response(Box::pin(futures::stream::iter(lines)), true, &st.shutdown));
+        let end = auth::stream_end(&st, &identity);
+        return Ok(sse::log_response(Box::pin(futures::stream::iter(lines)), true, end));
     }
     let stream = st.engine.service_logs(&svc.id, LogOptions { follow: q.follow, tail: q.tail }).await?;
-    Ok(sse::log_response(stream, !q.follow, &st.shutdown))
+    Ok(sse::log_response(stream, !q.follow, auth::stream_end(&st, &identity)))
 }
 
 /// `POST /api/v1/services/{id}/restart`

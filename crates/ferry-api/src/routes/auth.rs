@@ -83,7 +83,7 @@ pub async fn status(
     let identity = auth::authenticate(&st, &method, &uri, &headers).await.ok().flatten();
     let (auth, user) = match &identity {
         Some(Identity::Session { user, .. }) => (Some(AuthKind::Session), Some(UserView::from(user.as_ref()))),
-        Some(Identity::ApiToken | Identity::ServerToken) => (Some(AuthKind::Token), None),
+        Some(Identity::ApiToken { .. } | Identity::ServerToken) => (Some(AuthKind::Token), None),
         None => (None, None),
     };
     Ok(Json(AuthStatus { setup_required, auth, user }))

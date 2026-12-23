@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::Response;
+use axum::{Extension, Json};
 use ferry_core::dto::{ApiErrorBody, TriggerDeploy};
 use ferry_core::{Deploy, DeployRequest, DeploySource, DeployTrigger, Error, git, ids, validate};
 use futures::StreamExt;
@@ -12,6 +12,7 @@ use http::{StatusCode, header};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
+use crate::auth::{self, Identity};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, FollowQuery, LimitQuery, ScopeQuery, de_flag};
 use crate::lookup;
@@ -284,12 +285,13 @@ pub async fn cancel(State(st): State<AppState>, ApiPath(id): ApiPath<String>) ->
 )]
 pub async fn logs(
     State(st): State<AppState>,
+    Extension(identity): Extension<Identity>,
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<FollowQuery>,
 ) -> ApiResult<Response> {
     let d = st.store.require_deploy(&id).await?;
     let stream = st.engine.deploy_logs(&d.id, q.follow).await?;
-    Ok(sse::log_response(stream, true, &st.shutdown))
+    Ok(sse::log_response(stream, true, auth::stream_end(&st, &identity)))
 }
 
 /// Detect `http_body_util::LengthLimitError` behind axum's body error.
