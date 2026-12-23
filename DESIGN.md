@@ -107,7 +107,10 @@ Leaf crates must not depend on each other beyond this table.
   `*.localhost` to 127.0.0.1) and the domains connected to it — plus custom
   domains. Outside `production`: `<name>.<environment>.<domain>`
   (`Service::host_label`). Dashboard: `ferry.<base_domain>` routed to the API address
-  (service id `__dashboard`).
+  (service id `__dashboard`). A `*.localhost` dashboard host is routed for
+  clients on the machine only (`RouteTable::set_local_service_routes`: a
+  loopback peer, an SSH tunnel's end): browsers send such a name to their
+  own machine, so from anywhere else it is a forged `Host`, answered 404.
 
 ## 4. Docker resource naming & labels
 
@@ -1112,8 +1115,18 @@ are never checked; on non-Unix systems the check does nothing.
   empty data dir finds foreign containers) unless `--take-over` is given, so
   it can never reconcile away another server's workloads.
 * The dashboard/API is only exposed through the public proxy by default for
-  local base domains; on public domains it must be enabled explicitly
+  local base domains — and with the default `localhost`, to clients on the
+  machine only (§3) —; on public domains it must be enabled explicitly
   (`--dashboard-host`), ideally with HTTPS.
+* Each request in flight on an HTTP/2 connection takes a slot of the
+  proxy's connection limits (global and per address) until its response is
+  sent, like a connection: it may hold an upstream connection of its own.
+  None left → 503 `overloaded`. At most 100 streams per connection.
+* Generated Dockerfiles mount their dependency caches (Go modules and build
+  cache, Cargo registry, git and target, uv) under ids of the service
+  (`ferry-<service id>-…`): BuildKit shares cache mounts across every build
+  of the daemon, and one service's code must not write what another's build
+  reads.
 * Verifying a domain (§21) makes the proxy answer one path for any host,
   `/.well-known/ferry-domain-check/<token>`, with the token (alphanumeric,
   64 characters at most) and an id made up when the process starts: it
@@ -1694,7 +1707,17 @@ the API on localhost or behind HTTPS (§15). Changing the password ends
 every other session; `ferryd reset-password` (the forgotten password:
 asked twice without echo, or one line of standard input) replaces it in
 the database directly — whoever can run it can read the data directory —
-and ends every session. API tokens are untouched by both.
+and ends every session. API tokens are untouched by both. Both replace the
+hash and end the sessions in one transaction (`Store::replace_password`),
+and a change only over the hash whose password it checked (409 when a
+change or reset came first); a sign-in creates its session only while the
+hash it checked is still the account's (`Store::create_session_if_password`).
+So a sign-in or change that raced a change or reset never outlives it.
+
+**Open streams** (the change feed, log streams) were authenticated when
+they opened: each checks every 10 s that its session or API token still
+exists and hasn't expired, and ends when it doesn't — signed out, ended,
+ended by a password change or reset, revoked (`auth::stream_end`).
 
 **`ferry login` in the browser** (a device-style flow; the requests live
 in memory, `auth::Runtime`, at most 100, 10 minutes each):
