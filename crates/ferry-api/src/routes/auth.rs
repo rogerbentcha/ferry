@@ -56,7 +56,12 @@ fn clean_name(name: &str, what: &str) -> ApiResult<String> {
 async fn sign_in(st: &AppState, user: &User, headers: &HeaderMap, status: StatusCode) -> ApiResult<Response> {
     let secret = accounts::new_session_secret();
     let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    st.store.create_session(&Session::new(&user.id, &secret, user_agent)).await?;
+    // Only while the password is still the one that was checked: a sign-in
+    // that raced a password change or reset doesn't outlive it.
+    let session = Session::new(&user.id, &secret, user_agent);
+    if !st.store.create_session_if_password(&session, &user.password_hash).await? {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "wrong email or password"));
+    }
     // Sessions nobody uses any more end here, where one is written anyway.
     st.store.delete_expired_sessions().await?;
     let body = AuthStatus { setup_required: false, auth: Some(AuthKind::Session), user: Some(UserView::from(user)) };
@@ -214,6 +219,7 @@ pub async fn logout(State(st): State<AppState>, headers: HeaderMap) -> ApiResult
         (status = 400, description = "The new password is shorter than 8 characters.", body = ApiErrorBody),
         (status = 401, description = "Not signed in, or the current password is wrong (code `invalid_credentials`).", body = ApiErrorBody),
         (status = 403, description = "Authenticated with an API token (code `session_required`).", body = ApiErrorBody),
+        (status = 409, description = "The password was changed or reset while this request ran: nothing changed.", body = ApiErrorBody),
         (status = 429, description = "Too many failed attempts (code `too_many_attempts`).", body = ApiErrorBody),
     ),
 )]
@@ -233,8 +239,12 @@ pub async fn change_password(
     }
     let new = req.new_password;
     let hash = blocking(move || accounts::hash_password(&new)).await??;
-    st.store.set_password(&user.id, &hash).await?;
-    st.store.delete_sessions(&user.id, Some(&session.id)).await?;
+    // Only over the password that was just checked: a change or a reset that
+    // finished meanwhile wins, and this one changes nothing.
+    let replaced = st.store.replace_password(&user.id, &hash, Some(&user.password_hash), Some(&session.id)).await?;
+    if replaced.is_none() {
+        return Err(Error::conflict("the password was changed meanwhile: sign in again with the new one").into());
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
