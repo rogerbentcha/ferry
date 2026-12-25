@@ -1197,6 +1197,11 @@ async fn a_command_that_ends_is_explained() {
 async fn image_deploys_are_pinned() {
     require_e2e!();
     let h = fix_harness(|_| {}).await;
+    for image in ["nginx:alpine", "busybox:stable"] {
+        if !docker_cli(&["image", "inspect", image]).0 {
+            assert!(docker_cli(&["pull", "-q", image]).0);
+        }
+    }
     // A local-only `:latest` tag (the pull fails, the local copy is used).
     let src = format!("{}/src:latest", h.prefix);
     assert!(docker_cli(&["tag", "nginx:alpine", &src]).0);
