@@ -141,8 +141,8 @@ jobs:
       - run: shellcheck --version
       - run: shellcheck install.sh .github/scripts/install.test.sh
 
-  docs:
-    name: Documentation site
+  docs-references:
+    name: Documentation — generated references
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -165,6 +165,22 @@ jobs:
       - run: npm ci
       - name: Generated references match the code
         run: npm run generate:check
+
+  docs:
+    name: Documentation site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
       - run: npm run typecheck
       - name: Pages follow the writing rules (docs/AUTHORING.md)
         run: npm run check-content -- --strict
