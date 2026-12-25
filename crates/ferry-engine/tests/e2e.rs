@@ -1939,11 +1939,12 @@ async fn out_of_memory_kills_are_reported() {
 
     // Runs a while before each out-of-memory kill: Docker restarts it and
     // clears its OOMKilled flag long before the next kill, so the health
-    // check reads the cause from the container's Docker events.
+    // check reads the cause from the container's Docker events. The shell
+    // outlives the kill, as above.
     let slow = h
         .create_service("slow", ServiceType::WebService, |s| {
             s.image = Some("busybox:stable".into());
-            s.start_command = Some("sleep 6; tail /dev/zero".into());
+            s.start_command = Some(format!("sleep 6; {hungry}"));
             s.port = Some(8080);
             s.memory_limit_mb = Some(32);
         })
