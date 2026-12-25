@@ -22,6 +22,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   # Same toolchain as local development, so new lints arrive with a deliberate bump.
   RUST_TOOLCHAIN: "1.95.0"
+  # npm ci installs from the restored cache. It asks the registry only for what
+  # is missing, and skips the audit, whose result no job reads.
+  NPM_CONFIG_PREFER_OFFLINE: "true"
+  NPM_CONFIG_AUDIT: "false"
 
 jobs:
   rust:
