@@ -28,10 +28,41 @@ env:
   NPM_CONFIG_AUDIT: "false"
 
 jobs:
+  # A job is skipped only when every file of the pull request is in a list of
+  # paths that job never reads. An unknown path, and every push, runs all.
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      cli: ${{ steps.areas.outputs.cli }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2 # the merge commit of the pull request and its base
+      - id: areas
+        shell: bash
+        run: |
+          # No Rust job reads these.
+          other='^(docs|web|npm|\.claude|\.github/scripts)/|^\.github/workflows/release\.yml$|^install\.sh$|^[^/]+\.md$'
+          # The CLI on macOS builds ferry-cli and ferry-core, not these.
+          server='^crates/(ferry-(api|build|docker|engine|proxy|scm|tls)|ferryd)/|^examples/'
+          rust=true cli=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            grep -qvE "$other" <<< "$files" || rust=false
+            grep -qvE "$other|$server" <<< "$files" || cli=false
+          fi
+          printf 'rust=%s\ncli=%s\n' "$rust" "$cli" | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: Rust — fmt, clippy
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -46,6 +77,8 @@ jobs:
     name: Rust — tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -58,6 +91,8 @@ jobs:
   # end-to-end test stays on Linux: it needs Docker.
   cli-macos:
     name: Rust — CLI on macOS
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -88,6 +123,8 @@ jobs:
           - { suite: other crates, cache: others }
     env:
       FERRY_E2E: "1"
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
