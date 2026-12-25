@@ -127,7 +127,7 @@ jobs:
       - name: Build the dashboard
         working-directory: web
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit
           npm run build
           test -f dist/index.html
       - uses: dtolnay/rust-toolchain@master
