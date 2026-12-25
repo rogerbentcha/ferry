@@ -17,6 +17,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Nobody attaches a debugger here: less to compile, link and cache. A panic
+  # still prints its file and line.
+  CARGO_PROFILE_DEV_DEBUG: 0
   # Same toolchain as local development, so new lints arrive with a deliberate bump.
   RUST_TOOLCHAIN: "1.95.0"
 
