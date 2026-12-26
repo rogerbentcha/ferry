@@ -1197,6 +1197,11 @@ async fn a_command_that_ends_is_explained() {
 async fn image_deploys_are_pinned() {
     require_e2e!();
     let h = fix_harness(|_| {}).await;
+    for image in ["nginx:alpine", "busybox:stable"] {
+        if !docker_cli(&["image", "inspect", image]).0 {
+            assert!(docker_cli(&["pull", "-q", image]).0);
+        }
+    }
     // A local-only `:latest` tag (the pull fails, the local copy is used).
     let src = format!("{}/src:latest", h.prefix);
     assert!(docker_cli(&["tag", "nginx:alpine", &src]).0);
@@ -1934,11 +1939,12 @@ async fn out_of_memory_kills_are_reported() {
 
     // Runs a while before each out-of-memory kill: Docker restarts it and
     // clears its OOMKilled flag long before the next kill, so the health
-    // check reads the cause from the container's Docker events.
+    // check reads the cause from the container's Docker events. The shell
+    // outlives the kill, as above.
     let slow = h
         .create_service("slow", ServiceType::WebService, |s| {
             s.image = Some("busybox:stable".into());
-            s.start_command = Some("sleep 6; tail /dev/zero".into());
+            s.start_command = Some(format!("sleep 6; {hungry}"));
             s.port = Some(8080);
             s.memory_limit_mb = Some(32);
         })

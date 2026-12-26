@@ -17,14 +17,52 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Nobody attaches a debugger here: less to compile, link and cache. A panic
+  # still prints its file and line.
+  CARGO_PROFILE_DEV_DEBUG: 0
   # Same toolchain as local development, so new lints arrive with a deliberate bump.
   RUST_TOOLCHAIN: "1.95.0"
+  # npm ci installs from the restored cache. It asks the registry only for what
+  # is missing, and skips the audit, whose result no job reads.
+  NPM_CONFIG_PREFER_OFFLINE: "true"
+  NPM_CONFIG_AUDIT: "false"
 
 jobs:
+  # A job is skipped only when every file of the pull request is in a list of
+  # paths that job never reads. An unknown path, and every push, runs all.
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      cli: ${{ steps.areas.outputs.cli }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2 # the merge commit of the pull request and its base
+      - id: areas
+        shell: bash
+        run: |
+          # No Rust job reads these.
+          other='^(docs|web|npm|\.claude|\.github/scripts)/|^\.github/workflows/release\.yml$|^install\.sh$|^[^/]+\.md$'
+          # The CLI on macOS builds ferry-cli and ferry-core, not these.
+          server='^crates/(ferry-(api|build|docker|engine|proxy|scm|tls)|ferryd)/|^examples/'
+          rust=true cli=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            grep -qvE "$other" <<< "$files" || rust=false
+            grep -qvE "$other|$server" <<< "$files" || cli=false
+          fi
+          printf 'rust=%s\ncli=%s\n' "$rust" "$cli" | tee -a "$GITHUB_OUTPUT"
+
   rust:
-    name: Rust — fmt, clippy, tests
+    name: Rust — fmt, clippy
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -34,12 +72,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --tests -- -D warnings
+
+  rust-tests:
+    name: Rust — tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --workspace --no-fail-fast
 
   # A macOS break of the CLI shows here, not at release time. The CLI's
   # end-to-end test stays on Linux: it needs Docker.
   cli-macos:
     name: Rust — CLI on macOS
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -54,12 +107,24 @@ jobs:
       - run: cargo clippy -p ferry-cli --tests -- -D warnings
       - run: cargo test -p ferry-cli --no-fail-fast
 
+  # Only the tests that need Docker: the rust job runs all the others. The
+  # engine suite is as long as the rest together, so it is cut in shards.
   e2e:
-    name: Rust — Docker end-to-end
+    name: Rust — Docker end-to-end (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: engine 1/3, cache: engine, shard: 0 }
+          - { suite: engine 2/3, cache: engine, shard: 1 }
+          - { suite: engine 3/3, cache: engine, shard: 2 }
+          - { suite: other crates, cache: others }
     env:
       FERRY_E2E: "1"
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -67,11 +132,23 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: e2e
+          key: e2e-${{ matrix.cache }}
       - run: docker version
+      # Every third test of the list, so a new test always lands in a shard.
+      - name: Engine tests of this shard
+        if: matrix.cache == 'engine'
+        shell: bash # pipefail
+        run: |
+          cargo test -p ferry-engine --test e2e -- --list --format terse > "$RUNNER_TEMP/list"
+          mapfile -t tests < <(sed -n 's/: test$//p' "$RUNNER_TEMP/list" | awk 'NR % 3 == ${{ matrix.shard }}')
+          [ "${#tests[@]}" -gt 0 ] || { echo "::error::no test in this shard"; exit 1; }
+          cargo test -p ferry-engine --test e2e --no-fail-fast -- --exact "${tests[@]}"
       # The CLI end-to-end test drives a real ferryd binary.
-      - run: cargo build -p ferryd
-      - run: cargo test --workspace --no-fail-fast
+      - if: matrix.cache == 'others'
+        run: cargo build -p ferryd
+      # A new Docker suite runs here when its file name has `e2e` in it.
+      - if: matrix.cache == 'others'
+        run: cargo test --workspace --exclude ferry-engine --no-fail-fast --test '*e2e*' --test background
       - name: Leftover test containers
         if: always()
         run: docker ps -a --filter label=ferry.managed=true
@@ -123,8 +200,8 @@ jobs:
       - run: shellcheck --version
       - run: shellcheck install.sh .github/scripts/install.test.sh
 
-  docs:
-    name: Documentation site
+  docs-references:
+    name: Documentation — generated references
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -147,6 +224,22 @@ jobs:
       - run: npm ci
       - name: Generated references match the code
         run: npm run generate:check
+
+  docs:
+    name: Documentation site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
       - run: npm run typecheck
       - name: Pages follow the writing rules (docs/AUTHORING.md)
         run: npm run check-content -- --strict

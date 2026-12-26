@@ -172,7 +172,7 @@ FERRY_E2E=1 cargo test --workspace
 FERRY_E2E=1 cargo test -p ferry-engine --test e2e    # one suite: the crate, then the test name
 ```
 
-The suites are the `*e2e*.rs` files in `crates/*/tests/`, and `crates/ferryd/tests/background.rs`.
+The suites are the `*e2e*.rs` files in `crates/*/tests/`, and `crates/ferryd/tests/background.rs`. CI picks them by these names.
 The tests create containers, volumes, networks and images. They pull small public images and bind free local ports.
 Each test uses its own name prefix, so it never touches the resources of a Ferry server. Still, run them on a Docker daemon where this load is acceptable.
 If you cannot run them, say so in the pull request.
