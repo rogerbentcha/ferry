@@ -599,27 +599,8 @@ pub async fn open(ctx: &Ctx, name: &str) -> Result<()> {
     } else {
         outln!("{url}")?;
     }
-    try_open_browser(&url);
+    super::open_in_browser(&url);
     Ok(())
-}
-
-/// Best effort: launch the platform's URL opener, never waiting or failing.
-fn try_open_browser(url: &str) {
-    use std::process::{Command, Stdio};
-    let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg(url);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 // Deploy hook --------------------------------------------------------------

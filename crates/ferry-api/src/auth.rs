@@ -26,6 +26,7 @@ use subtle::ConstantTimeEq;
 
 use crate::AppState;
 use crate::error::ApiError;
+use crate::sse::StreamEnd;
 
 /// Name of the session cookie, before the port the browser uses (see
 /// [`session_cookie_name`]).
@@ -44,6 +45,9 @@ pub const CLI_LOGIN_TTL_SECS: u64 = 10 * 60;
 pub const CLI_LOGIN_INTERVAL_SECS: u64 = 2;
 /// Pending `ferry login` requests kept at once.
 const MAX_CLI_LOGINS: usize = 100;
+/// An open stream checks this often that its session or API token still
+/// holds ([`stream_end`]).
+pub const STREAM_RECHECK: Duration = Duration::from_secs(10);
 
 /// Compare two secrets in constant time. Both sides are hashed first so that
 /// neither the contents nor the length of the expected secret leak through
@@ -59,8 +63,8 @@ pub fn secrets_equal(provided: &str, expected: &str) -> bool {
 pub enum Identity {
     /// The dashboard, signed in to the account.
     Session { session: Box<Session>, user: Box<User> },
-    /// A named API token.
-    ApiToken,
+    /// A named API token, by the digest of its value.
+    ApiToken { token_hash: String },
     /// The server token (`<data-dir>/api_token`, `--api-token`).
     ServerToken,
 }
@@ -358,7 +362,7 @@ pub async fn authenticate(
         if api_token.last_used_at.is_none_or(|at| now - at > TOUCH_EVERY) {
             state.store.touch_api_token(&api_token.id, now).await?;
         }
-        return Ok(Some(Identity::ApiToken));
+        return Ok(Some(Identity::ApiToken { token_hash: api_token.token_hash }));
     }
     let Some(secret) = session_secret(headers) else { return Ok(None) };
     let expired = || ApiError::unauthorized("your session has ended: sign in again");
@@ -374,6 +378,56 @@ pub async fn authenticate(
         state.store.touch_session(&session.id, now, expires_at).await?;
     }
     Ok(Some(Identity::Session { session: Box::new(session), user: Box::new(user) }))
+}
+
+/// When the stream of a request ends: at the server's shutdown, or within
+/// [`STREAM_RECHECK`] of the end of the session or API token that opened it
+/// (signed out, ended from the sessions list or by a password change or
+/// reset — `ferryd reset-password` writes the database from another
+/// process —, revoked, expired). A check that fails ends the stream too:
+/// the client reconnects, and authenticates again. The server token lasts
+/// as long as the server.
+pub fn stream_end(state: &AppState, identity: &Identity) -> StreamEnd {
+    let end = StreamEnd::new(&state.shutdown);
+    let credential = match identity {
+        Identity::Session { session, .. } => Credential::Session(session.token_hash.clone()),
+        Identity::ApiToken { token_hash } => Credential::ApiToken(token_hash.clone()),
+        Identity::ServerToken => return end,
+    };
+    let (store, token) = (state.store.clone(), end.token());
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = tokio::time::sleep(STREAM_RECHECK) => {}
+            }
+            match credential.holds(&store).await {
+                Ok(true) => {}
+                Ok(false) => return token.cancel(),
+                Err(e) => {
+                    tracing::debug!("ending a stream: its credential couldn't be checked: {e}");
+                    return token.cancel();
+                }
+            }
+        }
+    });
+    end
+}
+
+/// What an open stream checks again ([`stream_end`]).
+enum Credential {
+    Session(String),
+    ApiToken(String),
+}
+
+impl Credential {
+    async fn holds(&self, store: &ferry_core::Store) -> ferry_core::Result<bool> {
+        let now = Utc::now();
+        Ok(match self {
+            Credential::Session(hash) => store.find_session(hash).await?.is_some_and(|s| !s.is_expired(now)),
+            Credential::ApiToken(hash) => store.find_api_token(hash).await?.is_some_and(|t| !t.is_expired(now)),
+        })
+    }
 }
 
 /// Middleware: require a valid API token or session, and tell the handler

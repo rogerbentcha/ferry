@@ -30,24 +30,6 @@ fn terminal_name() -> Option<String> {
     }
 }
 
-/// Open `url` in the default browser. Best effort: the URL is printed too.
-fn open_in_browser(url: &str) {
-    let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
-        ("open", &[])
-    } else if cfg!(windows) {
-        ("cmd", &["/C", "start", ""])
-    } else {
-        ("xdg-open", &[])
-    };
-    let _ = std::process::Command::new(program)
-        .args(args)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-}
-
 /// Get an API token by asking the dashboard: start a request, show its code
 /// and the page that approves it, and wait for the answer.
 async fn browser_login(settings: &Settings, args: &LoginArgs) -> Result<String> {
@@ -69,7 +51,7 @@ async fn browser_login(settings: &Settings, args: &LoginArgs) -> Result<String> 
     errln!();
     errln!("Approve the request there if it shows this code:  {}", output::err(Color::Green, &started.code));
     if !args.no_browser && std::io::stderr().is_terminal() {
-        open_in_browser(&url);
+        super::open_in_browser(&url);
     }
     errln!("Waiting for the approval... (Ctrl-C to cancel)");
 
