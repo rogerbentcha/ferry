@@ -35,8 +35,7 @@ pub async fn set_password(data_dir: &Path, password: &str) -> anyhow::Result<(St
     auth::validate_password(password)?;
     let password = password.to_string();
     let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password)).await.context("hashing")??;
-    store.set_password(&user.id, &hash).await?;
-    let ended = store.delete_sessions(&user.id, None).await?;
+    let ended = store.replace_password(&user.id, &hash, None, None).await?.unwrap_or_default();
     Ok((user.email, ended))
 }
 

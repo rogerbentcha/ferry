@@ -475,6 +475,16 @@ impl<'a> Provider<'a> {
                 other => other,
             })?;
         let app: GithubAppConversion = self.json(response).await?;
+        // The browser is later sent to this page (the app's installation):
+        // only a page of the instance itself.
+        if !same_site(&app.html_url, self.base_url) {
+            return Err(ProviderError::Unavailable(format!(
+                "{} named an app page that isn't on {}: {:?}",
+                self.label(),
+                self.base_url,
+                app.html_url
+            )));
+        }
         Ok(AppRegistration {
             id: app.id,
             slug: app.slug,
@@ -650,6 +660,17 @@ impl From<GithubRepository> for GitRepository {
 struct GithubInstallationRepositories {
     #[serde(default)]
     repositories: Vec<GithubRepository>,
+}
+
+/// Whether `url` is an `http(s)` page of the site of `base_url` (same
+/// scheme, host and port).
+fn same_site(url: &str, base_url: &str) -> bool {
+    let (Ok(url), Ok(base)) = (reqwest::Url::parse(url), reqwest::Url::parse(base_url)) else { return false };
+    matches!(url.scheme(), "http" | "https")
+        && url.scheme() == base.scheme()
+        && url.host().is_some()
+        && url.host() == base.host()
+        && url.port_or_known_default() == base.port_or_known_default()
 }
 
 /// `POST /app-manifests/{code}/conversions`
@@ -858,6 +879,24 @@ mod tests {
         assert_eq!(api(GitProvider::Github, "https://ghe.example.com"), "https://ghe.example.com/api/v3");
         assert_eq!(api(GitProvider::Gitlab, "https://gitlab.com"), "https://gitlab.com/api/v4");
         assert_eq!(api(GitProvider::Gitlab, "https://example.com/gitlab"), "https://example.com/gitlab/api/v4");
+    }
+
+    #[test]
+    fn app_pages_must_be_on_the_instance() {
+        assert!(same_site("https://github.com/apps/ferry-x", "https://github.com"));
+        assert!(same_site("https://ghe.example.com/github-apps/ferry-x", "https://ghe.example.com"));
+        assert!(same_site("http://127.0.0.1:9000/apps/x", "http://127.0.0.1:9000"));
+        for url in [
+            "javascript:alert(document.cookie)",
+            "data:text/html,<script>alert(1)</script>",
+            "https://evil.example/apps/x",
+            "http://github.com/apps/x",
+            "https://github.com:8443/apps/x",
+            "https://github.com.evil.example/apps/x",
+            "",
+        ] {
+            assert!(!same_site(url, "https://github.com"), "{url}");
+        }
     }
 
     #[test]

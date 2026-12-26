@@ -269,6 +269,17 @@ pub(crate) struct ConnSlot {
     permit: Option<OwnedSemaphorePermit>,
 }
 
+impl ConnSlot {
+    /// A slot for one more request of this HTTP/2 connection, from `ip`:
+    /// each stream may hold an upstream connection of its own, so it counts
+    /// like a connection against both limits (without waiting). `None` when
+    /// either is reached.
+    pub(crate) fn stream_slot(&self, ip: IpAddr) -> Option<ConnSlot> {
+        let permit = self.limiter.slots.clone().try_acquire_owned().ok()?;
+        self.limiter.admit(permit, ip)
+    }
+}
+
 impl Drop for ConnSlot {
     fn drop(&mut self) {
         self.limiter.release(self.key);

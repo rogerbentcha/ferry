@@ -84,7 +84,7 @@ Ferry has two types of domain. You can use the two together.
 | Command | `ferry domains connect` | `ferry domains add` |
 
 <Callout type="warning" title="On a public server, set the dashboard host">
-With the base domain `localhost`, the proxy also serves the dashboard and the API at the host `ferry.localhost`. On a server that the internet can reach, start `ferryd` with `--dashboard-host none`, or give it your own hostname with HTTPS.
+With the base domain `localhost`, the proxy also serves the dashboard and the API at the host `ferry.localhost`, only to programs on the server itself. On a server that the internet can reach, start `ferryd` with `--dashboard-host none`, or give it your own hostname with HTTPS.
 </Callout>
 
 ### Connect a domain to the server

@@ -201,12 +201,19 @@ ok "an upgrade: new binaries, ferryd restarted, the account and the settings kep
 
 echo "## 5. HTTPS settings, and a unit of your own"
 
+# Some GitHub runners have a proxy of their own on 127.0.0.2:443. There, HTTPS
+# gets another port first, which the script must keep.
+https_addr=0.0.0.0:443
+if [ -n "$(ss -Hltn 'sport = :443')" ]; then
+  https_addr=0.0.0.0:8443
+  echo "FERRY_HTTPS_ADDR=$https_addr" | sudo tee -a /etc/ferry/ferryd.env > /dev/null
+fi
 run_install -- --acme-email you@example.com
 expect_success
-for line in FERRY_ACME_EMAIL=you@example.com FERRY_HTTPS_ADDR=0.0.0.0:443 FERRY_BASE_DOMAIN=apps.example.com; do
+for line in FERRY_ACME_EMAIL=you@example.com "FERRY_HTTPS_ADDR=$https_addr" FERRY_BASE_DOMAIN=apps.example.com; do
   sudo grep -qx "$line" /etc/ferry/ferryd.env || fail "ferryd.env has no line $line"
 done
-ok "--acme-email: HTTPS settings in ferryd.env, ferryd runs"
+ok "--acme-email: HTTPS settings in ferryd.env, ferryd runs with HTTPS on $https_addr"
 
 # Without the first line of the script, the unit is yours.
 sudo sed -i 1d /etc/systemd/system/ferryd.service

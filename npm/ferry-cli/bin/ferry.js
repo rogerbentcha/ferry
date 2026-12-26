@@ -30,11 +30,12 @@ try {
   )
 }
 
-const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' })
-
 // A signal to this process goes on to ferry, which decides. Ctrl+C reaches
 // ferry twice (from the terminal and from here): its handler takes both.
+// Set before ferry starts: a signal in between would end this process alone.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) process.on(signal, () => child.kill(signal))
+
+const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' })
 
 child.on('error', (err) => fail(`cannot run ${binary}: ${err.message}`))
 child.on('exit', (code, signal) => {

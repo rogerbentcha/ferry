@@ -28,6 +28,8 @@ pub(crate) enum ErrorKind {
     NoUpstreams,
     /// The upstream refused the connection or failed mid-request.
     BadGateway,
+    /// No room for another request: the connection limits are reached.
+    Overloaded,
 }
 
 impl ErrorKind {
@@ -37,7 +39,7 @@ impl ErrorKind {
             ErrorKind::NotFound => StatusCode::NOT_FOUND,
             ErrorKind::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             ErrorKind::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
-            ErrorKind::Suspended | ErrorKind::NoUpstreams => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorKind::Suspended | ErrorKind::NoUpstreams | ErrorKind::Overloaded => StatusCode::SERVICE_UNAVAILABLE,
             ErrorKind::BadGateway => StatusCode::BAD_GATEWAY,
         }
     }
@@ -52,6 +54,7 @@ impl ErrorKind {
             ErrorKind::Suspended => "suspended",
             ErrorKind::NoUpstreams => "no_upstreams",
             ErrorKind::BadGateway => "bad_gateway",
+            ErrorKind::Overloaded => "overloaded",
         }
     }
 }
@@ -66,7 +69,7 @@ pub(crate) fn error_page(kind: ErrorKind, message: &str, head: bool) -> Response
         .header(CONTENT_TYPE, "text/html; charset=utf-8")
         .header(CACHE_CONTROL, "no-store")
         .header(X_FERRY_ERROR, kind.code());
-    if kind == ErrorKind::NoUpstreams {
+    if matches!(kind, ErrorKind::NoUpstreams | ErrorKind::Overloaded) {
         builder = builder.header(RETRY_AFTER, "5");
     }
     if kind == ErrorKind::MethodNotAllowed {
