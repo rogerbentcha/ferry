@@ -146,6 +146,11 @@ pub struct DockerfileOptions {
     /// Build-time variable names (see [`BuildRequest::build_args`]): exposed
     /// to install/build steps through BuildKit secret mounts, never `ARG`.
     pub build_arg_keys: Vec<String>,
+    /// Whose dependency caches the generated steps mount (BuildKit cache
+    /// mounts, shared by every build of the daemon): the service id, so a
+    /// service's build never reads what another service's code wrote there.
+    /// `None`: caches shared under their plain names.
+    pub cache_scope: Option<String>,
 }
 
 /// A generated Dockerfile.
@@ -431,6 +436,7 @@ impl Builder {
                 start_command: req.start_command.clone(),
                 publish_dir: req.publish_dir.clone(),
                 build_arg_keys: build_args.iter().map(|(k, _)| k.clone()).collect(),
+                cache_scope: Some(req.service_id.clone()),
             },
         };
         let prepared = tokio::task::spawn_blocking(move || prepare_context(&prep_req))

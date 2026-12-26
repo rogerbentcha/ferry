@@ -570,6 +570,16 @@
               }
             }
           },
+          "409": {
+            "description": "The password was changed or reset while this request ran: nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts (code `too_many_attempts`).",
             "content": {

@@ -77,7 +77,7 @@ The proxy can also serve the dashboard and the API on a hostname: the <Term id="
 | A public domain | Off, until you set `--dashboard-host` |
 
 <Callout type="warning" title="A public server with no --base-domain">
-The base domain is then `localhost`, and the dashboard is at `ferry.localhost` on the public proxy. Each person can get it: they send that `Host` header. Start such a server with `--dashboard-host none`, or with a hostname of your own and HTTPS.
+The base domain is then `localhost`, and the dashboard is at `ferry.localhost` on the public proxy. The proxy serves this host only to programs on the server itself, for example a browser at the end of an SSH tunnel. To other computers, the host does not exist. On a public server, start `ferryd` with `--dashboard-host none` all the same, or with a hostname of your own and HTTPS.
 </Callout>
 
 **What you do**

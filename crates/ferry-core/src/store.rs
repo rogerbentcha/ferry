@@ -1779,6 +1779,70 @@ impl Store {
         Ok(())
     }
 
+    /// Replace the password of an account and end every session but
+    /// `keep_session`, in one transaction: a sign-in can't slip a session in
+    /// between. With `expected`, only while the stored hash is still that one
+    /// (the hash whose password the caller checked): `Ok(None)` when another
+    /// change or a reset came first. Returns how many sessions ended.
+    pub async fn replace_password(
+        &self,
+        user_id: &str,
+        password_hash: &str,
+        expected: Option<&str>,
+        keep_session: Option<&str>,
+    ) -> Result<Option<u64>> {
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query(
+            "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR password_hash = ?)",
+        )
+        .bind(password_hash)
+        .bind(ts(&now()))
+        .bind(user_id)
+        .bind(expected)
+        .bind(expected)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            tx.rollback().await?;
+            if expected.is_some() && self.get_user(user_id).await?.is_some() {
+                return Ok(None);
+            }
+            return Err(Error::not_found("account", user_id));
+        }
+        let ended = sqlx::query("DELETE FROM sessions WHERE user_id = ? AND id != ?")
+            .bind(user_id)
+            .bind(keep_session.unwrap_or_default())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(Some(ended))
+    }
+
+    /// Start a session only while the account's password hash is still
+    /// `password_hash`, the one the sign-in checked: a sign-in that raced a
+    /// password change or reset doesn't outlive it. Returns whether the
+    /// session was created.
+    pub async fn create_session_if_password(&self, s: &Session, password_hash: &str) -> Result<bool> {
+        let res = sqlx::query(
+            "INSERT INTO sessions (id, user_id, token_hash, user_agent, created_at, last_used_at, expires_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?
+             WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)",
+        )
+        .bind(&s.id)
+        .bind(&s.user_id)
+        .bind(&s.token_hash)
+        .bind(&s.user_agent)
+        .bind(ts(&s.created_at))
+        .bind(ts(&s.last_used_at))
+        .bind(ts(&s.expires_at))
+        .bind(&s.user_id)
+        .bind(password_hash)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn create_session(&self, s: &Session) -> Result<()> {
         sqlx::query(
             "INSERT INTO sessions (id, user_id, token_hash, user_agent, created_at, last_used_at, expires_at)
@@ -2324,6 +2388,34 @@ mod tests {
         assert!(!store.delete_session(&a.id).await.unwrap());
         store.create_session(&c).await.unwrap();
         assert_eq!(store.delete_sessions(&user.id, None).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn password_changes_and_sign_ins_dont_race() {
+        let store = Store::open_in_memory().await.unwrap();
+        let user = User::new("ada@example.com", "hash-1");
+        store.create_first_user(&user).await.unwrap();
+        let (a, b) = (Session::new(&user.id, "secret-a", None), Session::new(&user.id, "secret-b", None));
+        assert!(store.create_session_if_password(&a, "hash-1").await.unwrap());
+        assert!(store.create_session_if_password(&b, "hash-1").await.unwrap());
+
+        // A change that checked the current password: the other sessions end.
+        assert_eq!(store.replace_password(&user.id, "hash-2", Some("hash-1"), Some(&a.id)).await.unwrap(), Some(1));
+        assert_eq!(store.list_sessions(&user.id).await.unwrap(), vec![a.clone()]);
+        // A sign-in that checked the old password makes no session.
+        let late = Session::new(&user.id, "secret-late", None);
+        assert!(!store.create_session_if_password(&late, "hash-1").await.unwrap());
+        assert!(store.find_session(&late.token_hash).await.unwrap().is_none());
+        // A second change that checked the old password puts nothing back.
+        assert_eq!(store.replace_password(&user.id, "hash-evil", Some("hash-1"), None).await.unwrap(), None);
+        assert_eq!(store.get_user(&user.id).await.unwrap().unwrap().password_hash, "hash-2");
+        assert_eq!(store.list_sessions(&user.id).await.unwrap(), vec![a.clone()], "nothing ended");
+
+        // A reset (no expected hash) ends every session.
+        assert_eq!(store.replace_password(&user.id, "hash-3", None, None).await.unwrap(), Some(1));
+        assert!(store.list_sessions(&user.id).await.unwrap().is_empty());
+        assert!(store.replace_password("usr-missing", "x", None, None).await.is_err());
+        assert!(store.replace_password("usr-missing", "x", Some("y"), None).await.is_err());
     }
 
     #[tokio::test]

@@ -145,4 +145,14 @@ describe('followAuthorization', () => {
     expect(followAuthorization(step({ url: null }), win)).toBe(false)
     expect(assign).not.toHaveBeenCalled()
   })
+
+  it('only goes to web pages', () => {
+    const { win, assign } = target()
+    for (const url of ['javascript:alert(document.cookie)', 'data:text/html,<p>x</p>', 'not a url']) {
+      expect(followAuthorization(step({ url }), win)).toBe(false)
+      expect(followAuthorization(step({ url, method: 'post' }), win)).toBe(false)
+    }
+    expect(assign).not.toHaveBeenCalled()
+    expect(document.querySelector('form[action^="javascript"]')).toBeNull()
+  })
 })

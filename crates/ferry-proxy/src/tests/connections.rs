@@ -212,6 +212,38 @@ async fn requests_in_flight_and_tunnels_outlive_the_timeouts() {
     ws_task.abort();
 }
 
+/// Each request in flight on an HTTP/2 connection may hold an upstream
+/// connection: it takes a slot of the connection limit like a connection
+/// does, and is turned away when there is none left.
+#[tokio::test]
+async fn http2_requests_count_against_the_connection_limit() {
+    let up = slow_stream_upstream(Duration::from_millis(500)).await;
+    // One slot waits for the next connection to accept, one is this one's.
+    let proxy = proxy_with(ConnectionLimits { max_connections: Some(4), ..ConnectionLimits::default() }).await;
+    proxy.route("srv", &["app.test"], &[up.addr]);
+    let stream = TcpStream::connect(proxy.http).await.unwrap();
+    let (h2, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await.unwrap();
+    tokio::spawn(conn);
+    let url = format!("http://app.test:{}/", proxy.http.port());
+    let req = || Request::get(&url).body(Empty::<Bytes>::new()).unwrap();
+
+    // Two slow responses use the two others...
+    let (mut a, mut b) = (h2.clone(), h2.clone());
+    let (first, second) = tokio::join!(a.send_request(req()), b.send_request(req()));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!([first.status().as_u16(), second.status().as_u16()], [200, 200]);
+    // ...so a third request finds none.
+    let third = collect(within("h2 request", h2.clone().send_request(req())).await.unwrap()).await;
+    assert_eq!(third.status, 503);
+    assert_eq!(third.headers["x-ferry-error"], "overloaded");
+
+    // Done, they give their slots back.
+    assert_eq!(collect(first).await.body, "0:one:two");
+    assert_eq!(collect(second).await.body, "0:one:two");
+    let again = collect(within("h2 request", h2.clone().send_request(req())).await.unwrap()).await;
+    assert_eq!((again.status, again.body.as_str()), (http::StatusCode::OK, "0:one:two"));
+}
+
 /// At the connection cap, connections without a request in flight are
 /// reclaimed quickly (well before the regular 30 s header timeout), so a
 /// real client gets through. Once enough slots are free again, the others

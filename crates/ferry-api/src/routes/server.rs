@@ -2,15 +2,16 @@
 //! the proxy, now and over the last 24 hours, the server's own log, and the
 //! same numbers in the Prometheus format (DESIGN.md §22).
 
-use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use ferry_core::dto::{ApiErrorBody, MetricsHistory, MetricsRange, ServerMetrics};
 use ferry_core::server_logs::{ServerLogLevel, ServerLogQuery};
 use http::{HeaderValue, header};
 use serde::Deserialize;
 
 use crate::AppState;
+use crate::auth::{self, Identity};
 use crate::error::ApiResult;
 use crate::extract::{ApiQuery, de_flag};
 use crate::prometheus;
@@ -89,9 +90,13 @@ pub struct ServerLogsQuery {
         (status = 400, description = "Unknown level (not `error`, `warn`, `info` or `debug`).", body = ApiErrorBody),
     ),
 )]
-pub async fn logs(State(st): State<AppState>, ApiQuery(q): ApiQuery<ServerLogsQuery>) -> Response {
+pub async fn logs(
+    State(st): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    ApiQuery(q): ApiQuery<ServerLogsQuery>,
+) -> Response {
     let stream = st.server_logs.stream(ServerLogQuery { tail: q.tail, follow: q.follow, level: q.level });
-    sse::server_log_response(stream, !q.follow, &st.shutdown)
+    sse::server_log_response(stream, !q.follow, auth::stream_end(&st, &identity))
 }
 
 /// `GET /metrics`

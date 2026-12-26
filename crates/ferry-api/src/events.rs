@@ -47,7 +47,8 @@ use sqlx::Row;
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::AppState;
-use crate::sse;
+use crate::auth::{self, Identity};
+use crate::sse::{self, StreamEnd};
 
 /// How often the store is compared while somebody listens.
 pub const POLL: Duration = Duration::from_secs(1);
@@ -204,9 +205,13 @@ pub async fn nudge_after_writes(State(hub): State<Arc<Hub>>, req: Request, next:
             example = "event: ready\ndata: {}\n\nevent: change\ndata: {\"kind\":\"deploy\",\"id\":\"dep-01j9\",\"service_id\":\"srv-01j8\",\"action\":\"updated\"}\n\n"),
     ),
 )]
-pub async fn stream(State(st): State<AppState>, Extension(hub): Extension<Arc<Hub>>) -> Response {
+pub async fn stream(
+    State(st): State<AppState>,
+    Extension(hub): Extension<Arc<Hub>>,
+    Extension(identity): Extension<Identity>,
+) -> Response {
     let (changes, ready) = hub.subscribe();
-    sse::stream_response(frames(changes, ready, st.shutdown.clone()))
+    sse::stream_response(frames(changes, ready, auth::stream_end(&st, &identity)))
 }
 
 enum Phase {
@@ -218,10 +223,10 @@ enum Phase {
 fn frames(
     changes: broadcast::Receiver<Change>,
     ready: watch::Receiver<bool>,
-    shutdown: CancellationToken,
+    end: StreamEnd,
 ) -> impl futures::Stream<Item = std::result::Result<Bytes, Infallible>> + Send + 'static {
-    let state = (changes, ready, shutdown, Phase::WaitingReady);
-    futures::stream::unfold(state, |(mut changes, mut ready, shutdown, phase)| async move {
+    let state = (changes, ready, end, Phase::WaitingReady);
+    futures::stream::unfold(state, |(mut changes, mut ready, end, phase)| async move {
         let keep_alive = tokio::time::sleep(sse::KEEP_ALIVE);
         tokio::pin!(keep_alive);
         let frame = match phase {
@@ -230,14 +235,14 @@ fn frames(
                 // its first snapshot (shutdown).
                 let is_ready = tokio::select! {
                     biased;
-                    _ = shutdown.cancelled() => return None,
+                    _ = end.cancelled() => return None,
                     r = ready.wait_for(|r| *r) => Some(r.is_ok()),
                     _ = &mut keep_alive => None,
                 };
                 match is_ready {
                     Some(true) => {
                         let frame = Bytes::from_static(READY_FRAME);
-                        return Some((Ok(frame), (changes, ready, shutdown, Phase::Streaming)));
+                        return Some((Ok(frame), (changes, ready, end, Phase::Streaming)));
                     }
                     Some(false) => return None,
                     None => Bytes::from_static(sse::KEEP_ALIVE_FRAME),
@@ -245,7 +250,7 @@ fn frames(
             }
             Phase::Streaming => tokio::select! {
                 biased;
-                _ = shutdown.cancelled() => return None,
+                _ = end.cancelled() => return None,
                 r = changes.recv() => match r {
                     Ok(change) => change.frame(),
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
@@ -257,7 +262,7 @@ fn frames(
                 _ = &mut keep_alive => Bytes::from_static(sse::KEEP_ALIVE_FRAME),
             },
         };
-        Some((Ok(frame), (changes, ready, shutdown, phase)))
+        Some((Ok(frame), (changes, ready, end, phase)))
     })
 }
 
@@ -543,7 +548,7 @@ mod tests {
         let (tx, rx) = broadcast::channel(2);
         let (ready_tx, ready_rx) = watch::channel(false);
         let shutdown = CancellationToken::new();
-        let mut s = Box::pin(frames(rx, ready_rx, shutdown.clone()));
+        let mut s = Box::pin(frames(rx, ready_rx, StreamEnd::new(&shutdown)));
         // nothing before ready
         assert!(tokio::time::timeout(Duration::from_millis(50), s.next()).await.is_err());
         ready_tx.send(true).unwrap();
@@ -565,7 +570,7 @@ mod tests {
     async fn keep_alive_while_idle() {
         let (_tx, rx) = broadcast::channel::<Change>(2);
         let (_ready_tx, ready_rx) = watch::channel(true);
-        let mut s = Box::pin(frames(rx, ready_rx, CancellationToken::new()));
+        let mut s = Box::pin(frames(rx, ready_rx, StreamEnd::new(&CancellationToken::new())));
         assert_eq!(&s.next().await.unwrap().unwrap()[..], READY_FRAME);
         assert_eq!(&s.next().await.unwrap().unwrap()[..], sse::KEEP_ALIVE_FRAME);
     }

@@ -559,3 +559,61 @@ async fn a_terminal_logs_in_through_the_dashboard() {
     assert_eq!(Call::get(&page).cookie(&cookie).send(&app).await.json()["name"], "ferry CLI");
     assert_eq!(Call::get("/api/v1/auth/cli/unknown").cookie(&cookie).send(&app).await.status, StatusCode::NOT_FOUND);
 }
+
+/// Open `GET /api/v1/server/logs?follow` with these headers; returns its body.
+async fn follow_server_log(app: &TestApp, headers: &[(header::HeaderName, &str)]) -> axum::body::BodyDataStream {
+    use tower::ServiceExt;
+    let mut b = Request::get("/api/v1/server/logs?follow=true&tail=0");
+    for (name, value) in headers {
+        b = b.header(name, *value);
+    }
+    let resp = app.router.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.into_body().into_data_stream()
+}
+
+/// Whether the stream ends (skipping keep-alives) within `wait`.
+async fn ends_within(body: &mut axum::body::BodyDataStream, wait: std::time::Duration) -> bool {
+    use futures::StreamExt;
+    tokio::time::timeout(wait, async {
+        while let Some(frame) = body.next().await {
+            assert!(frame.unwrap().starts_with(b":"), "only keep-alives: nothing is logged");
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn open_streams_end_with_their_session_or_token() {
+    let app = TestApp::new().await;
+    let (password, cookie) = set_up(&app).await;
+    let other = session_cookie(&sign_in(&app, &password).await);
+    let r = Call::post("/api/v1/auth/tokens", json!({"name": "CI"})).cookie(&cookie).send(&app).await;
+    let created = r.json();
+    let (token, token_id) = (created["token"].as_str().unwrap(), created["api_token"]["id"].as_str().unwrap());
+    let bearer = format!("Bearer {token}");
+
+    let mut signed_out = follow_server_log(&app, &[(header::COOKIE, &cookie)]).await;
+    let mut kept = follow_server_log(&app, &[(header::COOKIE, &other)]).await;
+    let mut revoked = follow_server_log(&app, &[(header::AUTHORIZATION, &bearer)]).await;
+    let mut server = follow_server_log(&app, &[(header::AUTHORIZATION, &format!("Bearer {TOKEN}"))]).await;
+
+    let r = Call::new(Method::DELETE, &format!("/api/v1/auth/tokens/{token_id}")).cookie(&other).send(&app).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    assert_eq!(
+        Call::post("/api/v1/auth/logout", json!({})).cookie(&cookie).send(&app).await.status,
+        StatusCode::NO_CONTENT
+    );
+
+    // Within the time an open stream takes to check its credential again
+    // (`auth::STREAM_RECHECK`, 10 s).
+    let wait = std::time::Duration::from_secs(15);
+    let (a, b) = tokio::join!(ends_within(&mut signed_out, wait), ends_within(&mut revoked, wait));
+    assert!(a, "the stream of a session that signed out ends");
+    assert!(b, "the stream of a revoked token ends");
+    // These checked theirs as well meanwhile.
+    let short = std::time::Duration::from_secs(1);
+    let (c, d) = tokio::join!(ends_within(&mut kept, short), ends_within(&mut server, short));
+    assert!(!c && !d, "the others go on");
+}
